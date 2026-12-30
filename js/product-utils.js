@@ -57,7 +57,7 @@
     const summary = getProductPriceSummary(product);
     if (summary.type === 'range') {
       if (options.style === 'from') {
-        return '<span class="price-current">nga ' + formatPrice(summary.min) + '</span>';
+        return '<span class="price-current">' + formatPrice(summary.min) + '</span>';
       }
       return (
         '<span class="price-current">' +
@@ -145,8 +145,10 @@
       description_html: decodeHtml(raw.description_html || raw.short_description_html || ''),
       attributes: raw.attributes || [],
       variant_prices: raw.variant_prices && typeof raw.variant_prices === 'object' ? raw.variant_prices : {},
+      variant_images: raw.variant_images && typeof raw.variant_images === 'object' ? raw.variant_images : {},
       sku: raw.sku || '',
       in_stock: raw.in_stock !== false,
+      order: typeof raw.order === 'number' ? raw.order : undefined,
     };
   }
 
@@ -198,12 +200,14 @@
           .map((entry) => entry.trim())
       : [];
 
+    const imageMap = product.variant_images && typeof product.variant_images === 'object' ? product.variant_images : {};
     const variants = primary.values.map((value, index) => ({
       value,
       label: value,
       kod: kodValues[index] || '',
       index,
       price: getVariantPrice(product, value),
+      image: imageMap[value] || '',
     }));
 
     return {
@@ -251,6 +255,7 @@
       payload.variantAttribute = variantSelection.attributeName || '';
       payload.price = getVariantPrice(product, variantSelection.value);
       payload.name = product.name + ' — ' + payload.variantLabel;
+      if (variantSelection.image) payload.img = variantSelection.image;
     }
 
     const kod = getProductKod(product, variantSelection);
@@ -260,9 +265,16 @@
   }
 
   function loadProducts() {
+    return loadCatalog().then((catalog) => catalog.products);
+  }
+
+  function loadCatalog() {
     return fetch('/data/live-products.json', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => (data.products || []).map(normalizeProduct));
+      .then((data) => ({
+        products: (data.products || []).map(normalizeProduct),
+        categories: Array.isArray(data.categories) ? data.categories : [],
+      }));
   }
 
   function findProduct(products, params) {
@@ -339,13 +351,20 @@
   }
 
   function sortCatalogProducts(list) {
-    const kept = [];
-    const trailing = [];
-    (list || []).forEach((product) => {
-      if (isPinnedLast(product)) trailing.push(product);
-      else kept.push(product);
+    const items = (list || []).map((product, index) => ({ product, index }));
+    items.sort((a, b) => {
+      const aOrder = a.product && a.product.order;
+      const bOrder = b.product && b.product.order;
+      const aHas = typeof aOrder === 'number';
+      const bHas = typeof bOrder === 'number';
+      if (aHas && bHas && aOrder !== bOrder) return aOrder - bOrder;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      const aPin = isPinnedLast(a.product) ? 1 : 0;
+      const bPin = isPinnedLast(b.product) ? 1 : 0;
+      if (aPin !== bPin) return aPin - bPin;
+      return a.index - b.index;
     });
-    return kept.concat(trailing);
+    return items.map((item) => item.product);
   }
 
   function isNewProduct(product) {
@@ -444,6 +463,7 @@
     cartLineKey,
     cartPayload,
     loadProducts,
+    loadCatalog,
     findProduct,
     plainTextToRichHtml,
     formatRichContent,

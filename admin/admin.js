@@ -9,13 +9,15 @@
   const productsTable = document.getElementById('products-table');
   const postsTable = document.getElementById('posts-table');
   const productSearch = document.getElementById('product-search');
-  const productCategoryFilter = document.getElementById('product-category-filter');
+  const productCategoryPicker = document.getElementById('product-category-filter');
   const productFilterMeta = document.getElementById('product-filter-meta');
   const postSearch = document.getElementById('post-search');
   const orderSearch = document.getElementById('order-search');
   const orderStatusFilter = document.getElementById('order-status-filter');
   const orderPaymentFilter = document.getElementById('order-payment-filter');
   const ordersTable = document.getElementById('orders-table');
+  const ordersHistoryBtn = document.getElementById('orders-history-btn');
+  const ordersHistoryNote = document.getElementById('orders-history-note');
   const submissionSearch = document.getElementById('submission-search');
   const submissionTypeFilter = document.getElementById('submission-type-filter');
   const submissionStatusFilter = document.getElementById('submission-status-filter');
@@ -40,11 +42,13 @@
   let productsData = { products: [], categories: [] };
   let postsData = [];
   let ordersData = [];
+  let ordersHistoryView = false;
   let submissionsData = [];
   let usersData = [];
   let requestsData = [];
   let editorMode = null;
   let editorIndex = -1;
+  let editorProductId = null;
   let richEditors = {};
   let selectedProductCategorySlug = '';
   let orderAddPicked = null;
@@ -168,55 +172,64 @@
     return String(value).split(',').map((entry) => entry.trim());
   }
 
+  function isKodAttribute(attr) {
+    const name = String(attr && attr.name ? attr.name : '').trim();
+    return /^kodi$/i.test(name) || /^kodi\b/i.test(name);
+  }
+
   function parseAdminVariantState(product) {
-    const attrs = (product.attributes || []).filter((attr) => attr && attr.name && attr.value);
-    if (!attrs.length) {
-      return {
-        attributeName: '',
-        values: '',
-        kods: '',
-        kodMap: {},
-        prices: product.variant_prices || {},
-        otherAttributes: [],
-      };
-    }
+    const attrs = (product.attributes || []).filter(
+      (attr) => attr && String(attr.name || '').trim() && String(attr.value || '').trim()
+    );
+    const prices = product.variant_prices && typeof product.variant_prices === 'object' ? product.variant_prices : {};
+    const images = product.variant_images && typeof product.variant_images === 'object' ? product.variant_images : {};
+    const priceKeys = Object.keys(prices).filter(Boolean);
+    const imageKeys = Object.keys(images).filter(Boolean);
+    const storedName = decodeHtml(String(product.variant_attribute || '')).trim();
+
+    const nonKod = attrs.filter((attr) => !isKodAttribute(attr));
+    const kodAttr = attrs.find(isKodAttribute) || null;
 
     const priority = [
       /seksioni|vrima|bulonit|papuç|papuqe|madh/i,
       /modeli|tipi|dimension/i,
       /diametri|diameter|montimit/i,
-      /^kodi$/i,
-      /kodi/i,
     ];
 
-    let primary = attrs.find((attr) => splitCsv(attr.value).length >= 2) || null;
-    priority.some((pattern) => {
-      const match = attrs.find((attr) => pattern.test(attr.name) && splitCsv(attr.value).length >= 2);
-      if (match) {
-        primary = match;
-        return true;
-      }
-      return false;
-    });
+    let primary =
+      (storedName &&
+        nonKod.find((attr) => decodeHtml(String(attr.name || '')).trim() === storedName)) ||
+      null;
 
     if (!primary) {
-      return {
-        attributeName: '',
-        values: '',
-        kods: '',
-        kodMap: {},
-        prices: product.variant_prices || {},
-        otherAttributes: attrs,
-      };
+      priority.some((pattern) => {
+        const match = nonKod.find(
+          (attr) => pattern.test(String(attr.name || '')) && splitCsv(attr.value).length >= 1
+        );
+        if (match) {
+          primary = match;
+          return true;
+        }
+        return false;
+      });
     }
 
-    const kodAttr = attrs.find(
-      (attr) =>
-        attr !== primary &&
-        (/^kodi$/i.test(String(attr.name).trim()) || /kodi/i.test(String(attr.name).trim()))
-    );
-    const otherAttributes = attrs.filter((attr) => attr !== primary && attr !== kodAttr);
-    const values = splitCsv(primary.value);
+    if (!primary) {
+      primary =
+        nonKod.find((attr) => splitCsv(attr.value).length >= 2) ||
+        nonKod.find((attr) => splitCsv(attr.value).length >= 1) ||
+        null;
+    }
+
+    let attributeName = decodeHtml((primary && primary.name) || storedName || '');
+    let valuesStr = primary ? String(primary.value || '') : '';
+
+    if (!splitCsv(valuesStr).length && (priceKeys.length || imageKeys.length)) {
+      valuesStr = (priceKeys.length ? priceKeys : imageKeys).join(', ');
+      if (!attributeName) attributeName = storedName || 'Varianti';
+    }
+
+    const values = splitCsv(valuesStr);
     const kodList = kodAttr ? splitCsvKeepEmpty(kodAttr.value) : [];
     const kodMap = {};
     values.forEach((value, index) => {
@@ -224,12 +237,13 @@
     });
 
     return {
-      attributeName: primary.name,
-      values: primary.value,
+      attributeName,
+      values: valuesStr,
       kods: kodAttr ? kodAttr.value : '',
       kodMap,
-      prices: product.variant_prices || {},
-      otherAttributes,
+      prices,
+      images,
+      otherAttributes: attrs.filter((attr) => attr !== primary && attr !== kodAttr),
     };
   }
 
@@ -240,6 +254,8 @@
     const kodList = Array.isArray(state.kodList) ? state.kodList : splitCsvKeepEmpty(state.kods || '');
     const kodMap = state.kodMap || {};
 
+    const images = state.images || {};
+
     const rows = values
       .map((value, index) => {
         const price = state.prices[value] != null ? state.prices[value] : basePrice;
@@ -247,23 +263,35 @@
           kodMap[value] != null && kodMap[value] !== undefined
             ? kodMap[value]
             : kodList[index] || '';
+        const imageUrl = images[value] || '';
+        const safeValue = escapeHtml(value);
+        const safeImage = escapeHtml(imageUrl);
         return `<div class="variant-price-row">
-          <span class="variant-price-label">${escapeHtml(value)}</span>
-          <input type="text" data-variant-kod="${escapeHtml(value)}" value="${escapeHtml(kod)}" placeholder="p.sh. AL-16">
-          <input type="number" step="0.01" min="0" data-variant-price="${escapeHtml(value)}" value="${Number(price || 0).toFixed(2)}" placeholder="0.00">
+          <span class="variant-price-label">${safeValue}</span>
+          <input type="text" data-variant-kod="${safeValue}" value="${escapeHtml(kod)}" placeholder="p.sh. AL-16">
+          <input type="number" step="0.01" min="0" data-variant-price="${safeValue}" value="${Number(price || 0).toFixed(2)}" placeholder="0.00">
+          <div class="variant-photo">
+            <input type="hidden" data-variant-image="${safeValue}" value="${safeImage}">
+            <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-variant-file hidden>
+            <button type="button" class="variant-photo-pick${imageUrl ? ' has-image' : ''}" data-variant-photo-pick title="${imageUrl ? 'Ndrysho foton' : 'Ngarko foto'}">
+              ${imageUrl ? `<img src="${safeImage}" alt="">` : '<span>Foto</span>'}
+            </button>
+            ${imageUrl ? '<button type="button" class="variant-photo-clear" data-variant-photo-clear aria-label="Hiq foton">×</button>' : ''}
+          </div>
         </div>`;
       })
       .join('');
 
     return `<div class="variant-prices-editor" data-variant-prices-editor>
-      <label>Kodi &amp; çmimi për secilin variant</label>
+      <label>Kodi, çmimi dhe foto për secilin variant</label>
       <div class="variant-price-grid-header" aria-hidden="true">
         <span>Varianti</span>
         <span>Kodi</span>
         <span>Çmimi (EUR)</span>
+        <span>Foto</span>
       </div>
       <div class="variant-price-grid">${rows}</div>
-      <p class="field-hint">Shkruani kodin dhe çmimin për çdo variant. Nëse çmimi mungon, përdoret çmimi bazë.</p>
+      <p class="field-hint">Shkruani kodin dhe çmimin për çdo variant. Fotoja është opsionale — nëse mungon, përdoret fotoja kryesore e produktit.</p>
     </div>`;
   }
 
@@ -276,18 +304,62 @@
     const refreshVariantPrices = () => {
       const editor = container.querySelector('[data-variant-prices-editor]');
       if (!editor) return;
-      const state = { values: valuesInput.value, prices: {}, kodMap: {} };
+      const state = { values: valuesInput.value, prices: {}, kodMap: {}, images: {} };
       editor.querySelectorAll('[data-variant-price]').forEach((input) => {
         state.prices[input.dataset.variantPrice] = Number(input.value) || 0;
       });
       editor.querySelectorAll('[data-variant-kod]').forEach((input) => {
         state.kodMap[input.dataset.variantKod] = input.value.trim();
       });
+      editor.querySelectorAll('[data-variant-image]').forEach((input) => {
+        const url = input.value.trim();
+        if (url) state.images[input.dataset.variantImage] = url;
+      });
       editor.outerHTML = variantPriceFieldsHtml(state, Number(basePriceInput?.value) || 0);
     };
 
     valuesInput.addEventListener('input', refreshVariantPrices);
     if (basePriceInput) basePriceInput.addEventListener('input', refreshVariantPrices);
+
+    if (container.dataset.variantPhotosBound === '1') return;
+    container.dataset.variantPhotosBound = '1';
+
+    container.addEventListener('click', (event) => {
+      const pick = event.target.closest('[data-variant-photo-pick]');
+      if (pick) {
+        const fileInput = pick.parentElement.querySelector('[data-variant-file]');
+        if (fileInput) fileInput.click();
+        return;
+      }
+      const clear = event.target.closest('[data-variant-photo-clear]');
+      if (!clear) return;
+      const hidden = clear.parentElement.querySelector('[data-variant-image]');
+      if (hidden) hidden.value = '';
+      const valuesField = container.querySelector('[name="variant_values"]');
+      if (valuesField) valuesField.dispatchEvent(new Event('input'));
+    });
+
+    container.addEventListener('change', async (event) => {
+      const fileInput = event.target.closest('[data-variant-file]');
+      if (!fileInput || !fileInput.files || !fileInput.files[0]) return;
+      const hidden = fileInput.parentElement.querySelector('[data-variant-image]');
+      const key = hidden ? hidden.dataset.variantImage : '';
+      const file = fileInput.files[0];
+      try {
+        const url = await uploadImageFile(file);
+        const current = [...container.querySelectorAll('[data-variant-image]')].find(
+          (input) => input.dataset.variantImage === key
+        );
+        if (current) current.value = url;
+        const valuesField = container.querySelector('[name="variant_values"]');
+        if (valuesField) valuesField.dispatchEvent(new Event('input'));
+        showToast('Fotoja e variantit u ngarkua');
+      } catch (err) {
+        showToast(err.message || 'Ngarkimi dështoi');
+      } finally {
+        fileInput.value = '';
+      }
+    });
   }
 
   function readVariantPricesFromEditor() {
@@ -296,6 +368,15 @@
       prices[input.dataset.variantPrice] = Number(input.value) || 0;
     });
     return prices;
+  }
+
+  function readVariantImagesFromEditor() {
+    const images = {};
+    editorFields.querySelectorAll('[data-variant-image]').forEach((input) => {
+      const url = input.value.trim();
+      if (url) images[input.dataset.variantImage] = url;
+    });
+    return images;
   }
 
   function readVariantKodsFromEditor(values) {
@@ -307,18 +388,19 @@
   }
 
   function buildAttributesFromEditor(existing, data) {
+    const attrName = String(data.variant_attribute || '').trim();
+    const values = splitCsv(data.variant_values);
     const preserved = (existing.attributes || []).filter((attr) => {
       const name = String(attr.name || '').trim();
       if (!name) return false;
-      if (data.variant_attribute && name === data.variant_attribute) return false;
-      if (/^kodi$/i.test(name) || /kodi/i.test(name)) return false;
+      if (attrName && decodeHtml(name) === attrName) return false;
+      if (isKodAttribute(attr)) return false;
       return true;
     });
 
     const next = [...preserved];
-    const values = splitCsv(data.variant_values);
-    if (data.variant_attribute && values.length) {
-      next.unshift({ name: data.variant_attribute.trim(), value: values.join(', ') });
+    if (attrName && values.length) {
+      next.unshift({ name: attrName, value: values.join(', ') });
       const kods = readVariantKodsFromEditor(values);
       if (kods.some(Boolean)) {
         next.push({ name: 'Kodi', value: kods.join(', ') });
@@ -681,12 +763,19 @@
     return order;
   }
 
+  function isHistoryOrder(order) {
+    return !!(order && order.history);
+  }
+
   function renderOrders() {
     ordersData.forEach(normalizeOrderPayment);
     const q = orderSearch.value.trim().toLowerCase();
     const status = orderStatusFilter.value;
     const payment = orderPaymentFilter ? orderPaymentFilter.value : '';
-    const rows = ordersData.filter((order) => {
+    const historyOrders = ordersData.filter(isHistoryOrder);
+    const activeOrders = ordersData.filter((order) => !isHistoryOrder(order));
+    const source = ordersHistoryView ? historyOrders : activeOrders;
+    const rows = source.filter((order) => {
       if (status && order.status !== status) return false;
       if (payment && (order.payment || 'unpaid') !== payment) return false;
       if (!q) return true;
@@ -702,8 +791,29 @@
       return hay.includes(q);
     });
 
-    const newCount = ordersData.filter((o) => o.status === 'new').length;
-    setBadge('orders-count', newCount || ordersData.length);
+    const newCount = activeOrders.filter((order) => order.status === 'new').length;
+    setBadge('orders-count', newCount || activeOrders.length);
+
+    if (ordersHistoryBtn) {
+      ordersHistoryBtn.textContent = ordersHistoryView
+        ? 'Porositë'
+        : 'Histori' + (historyOrders.length ? ' (' + historyOrders.length + ')' : '');
+      ordersHistoryBtn.classList.toggle('is-on', ordersHistoryView);
+    }
+    if (ordersHistoryNote) {
+      ordersHistoryNote.hidden = !ordersHistoryView;
+      ordersHistoryNote.textContent = ordersHistoryView
+        ? 'Këtu qëndrojnë porositë më të vjetra se 30 ditë dhe ato që i heq nga lista kryesore. Fshi këtu i fshin përgjithmonë.'
+        : '';
+    }
+
+    const emptyText = ordersHistoryView
+      ? source.length
+        ? 'Asnjë porosi nuk përputhet me kërkimin.'
+        : 'Historia është bosh.'
+      : source.length
+        ? 'Asnjë porosi nuk përputhet me kërkimin.'
+        : 'Ende nuk ka porosi aktive.';
 
     ordersTable.innerHTML = rows.length
       ? rows
@@ -728,7 +838,7 @@
         </tr>`;
           })
           .join('')
-      : emptyRow(7, ordersData.length ? 'Asnjë porosi nuk përputhet me kërkimin.' : 'Ende nuk ka porosi.');
+      : emptyRow(7, emptyText);
   }
 
   function normalizeOrderQty(value) {
@@ -1608,9 +1718,17 @@
     renderOrders();
   }
 
-  async function deleteOrder(orderId) {
-    await api('/api/orders/' + encodeURIComponent(orderId), { method: 'DELETE' });
-    showToast('Porosia u fshi');
+  async function deleteOrder(orderId, forever) {
+    if (forever) {
+      await api('/api/orders/' + encodeURIComponent(orderId), { method: 'DELETE' });
+      showToast('Porosia u fshi përgjithmonë');
+    } else {
+      await api('/api/orders/' + encodeURIComponent(orderId), {
+        method: 'PATCH',
+        body: JSON.stringify({ history: true }),
+      });
+      showToast('Porosia kaloi te Historia');
+    }
     ordersData = await api('/api/orders');
     renderOrders();
   }
@@ -1931,18 +2049,28 @@
   }
 
   function syncProductCategoryFilter() {
-    if (!productCategoryFilter) return;
+    const label = document.getElementById('cat-picker-label');
+    const list = document.getElementById('cat-picker-list');
+    const allBtn = productCategoryPicker && productCategoryPicker.querySelector('.cat-picker-all');
+    if (!label || !list) return;
 
-    const current = selectedProductCategorySlug;
     const options = getProductCategoryOptions();
-    productCategoryFilter.innerHTML =
-      '<option value="">Të gjitha kategoritë</option>' +
-      options
-        .map(
-          (cat) =>
-            `<option value="${escapeHtml(cat.slug)}"${cat.slug === current ? ' selected' : ''}>${escapeHtml(decodeHtml(cat.name))} (${cat.count})</option>`
-        )
-        .join('');
+    const current = options.find((cat) => cat.slug === selectedProductCategorySlug);
+    label.textContent = current ? decodeHtml(current.name) : 'Të gjitha kategoritë';
+    if (allBtn) allBtn.classList.toggle('is-selected', !selectedProductCategorySlug);
+
+    list.innerHTML = options
+      .map((cat) => {
+        const selected = cat.slug === selectedProductCategorySlug ? ' is-selected' : '';
+        return `<li class="cat-picker-row${selected}" data-category-slug="${escapeHtml(cat.slug)}" draggable="true">
+          <span class="cat-picker-handle" title="Tërhiqeni për ta rirenditur" aria-hidden="true">⋮⋮</span>
+          <span class="cat-picker-option">
+            <span class="cat-picker-name">${escapeHtml(decodeHtml(cat.name))}</span>
+            <span class="cat-picker-count">${cat.count}</span>
+          </span>
+        </li>`;
+      })
+      .join('');
   }
 
   function updateProductFilterMeta(visibleCount) {
@@ -1961,8 +2089,23 @@
       return;
     }
 
+    if (selectedProductCategorySlug && !q) {
+      parts.push('tërhiqni produktet për t’i renditur');
+    }
+
     productFilterMeta.hidden = false;
     productFilterMeta.textContent = 'Duke shfaqur ' + parts.join(' · ');
+  }
+
+  function compareProductOrder(a, b) {
+    const aHas = typeof a.order === 'number';
+    const bHas = typeof b.order === 'number';
+    if (aHas && bHas && a.order !== b.order) return a.order - b.order;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    const aPin = String(a.slug || '').toLowerCase() === 'kleme-katrore-metalike-per-lidhje-shiriti-tokezimi' || String(a.id) === '4719';
+    const bPin = String(b.slug || '').toLowerCase() === 'kleme-katrore-metalike-per-lidhje-shiriti-tokezimi' || String(b.id) === '4719';
+    if (aPin !== bPin) return aPin ? 1 : -1;
+    return productsData.products.indexOf(a) - productsData.products.indexOf(b);
   }
 
   function renderProducts() {
@@ -1978,14 +2121,21 @@
       return searchMatcher(product);
     });
 
+    const reorderable = !!selectedProductCategorySlug && !q;
+    if (selectedProductCategorySlug) rows.sort(compareProductOrder);
+
     updateProductFilterMeta(rows.length);
     setBadge('products-count', productsData.products.length);
     productsTable.innerHTML = rows.length
       ? rows
           .map((p) => {
             const idx = productsData.products.indexOf(p);
+            const handle = reorderable
+              ? '<td class="drag-col"><span class="product-drag-handle" title="Tërhiqeni për ta rirenditur">⋮⋮</span></td>'
+              : '<td class="drag-col"></td>';
             return `
-        <tr>
+        <tr${reorderable ? ` draggable="true" data-product-id="${escapeHtml(p.id)}"` : ''}>
+          ${handle}
           <td class="thumb-cell">${productThumb(p.image, p.name)}</td>
           <td><strong>${escapeHtml(p.name)}</strong></td>
           <td><span class="table-tag" title="${escapeHtml(decodeHtml(p.cat || ''))}">${escapeHtml(truncateTagLabel(p.cat || '', 42))}</span></td>
@@ -1997,7 +2147,17 @@
         </tr>`;
           })
           .join('')
-      : emptyRow(5, productsData.products.length ? 'Asnjë produkt nuk përputhet me filtrat.' : 'Nuk ka produkte.');
+      : emptyRow(6, productsData.products.length ? 'Asnjë produkt nuk përputhet me filtrat.' : 'Nuk ka produkte.');
+  }
+
+  async function saveProductOrder(orderedIds) {
+    const slug = selectedProductCategorySlug;
+    if (!slug) return;
+    await patchProducts({
+      action: 'reorder',
+      categorySlug: slug,
+      orderedIds,
+    });
   }
 
   function renderPosts() {
@@ -2056,23 +2216,61 @@
     return productsData.products.findIndex((product) => String(product.id) === String(id));
   }
 
+  function newProductId() {
+    const bytes = new Uint8Array(4);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else bytes.forEach((_, i) => { bytes[i] = Math.floor(Math.random() * 256); });
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return 'p_' + Date.now().toString(36) + hex;
+  }
+
+  function applyCatalog(catalog) {
+    if (!catalog || !Array.isArray(catalog.products)) return;
+    productsData = {
+      products: catalog.products,
+      categories: Array.isArray(catalog.categories) ? catalog.categories : productsData.categories || [],
+      updatedAt: catalog.updatedAt || productsData.updatedAt,
+    };
+    renderProducts();
+  }
+
+  function toastSaved(updatedAt) {
+    const when = updatedAt ? new Date(updatedAt).toLocaleString('sq-AL') : '';
+    showToast(
+      when
+        ? `Produktet u ruajtën · faqja përditësohet menjëherë (${when})`
+        : 'Produktet u ruajtën · faqja përditësohet menjëherë'
+    );
+  }
+
+  async function patchProducts(patch) {
+    const res = await api('/api/products', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    applyCatalog(res);
+    return res;
+  }
+
   async function saveProducts() {
     const res = await api('/api/products', {
       method: 'PUT',
       body: JSON.stringify(productsData),
     });
-    productsData = await api('/api/products');
-    const when = res.updatedAt ? new Date(res.updatedAt).toLocaleString('sq-AL') : '';
-    showToast(when ? `Produktet u ruajtën · faqja përditësohet menjëherë (${when})` : 'Produktet u ruajtën · faqja përditësohet menjëherë');
-    renderProducts();
+    if (Array.isArray(res.products)) applyCatalog(res);
+    else {
+      productsData = await api('/api/products');
+      renderProducts();
+    }
+    toastSaved(res.updatedAt);
     return res;
   }
 
   async function deleteProduct(id) {
     const index = findProductIndex(id);
     if (index === -1) throw new Error('Produkti nuk u gjet');
-    productsData.products.splice(index, 1);
-    await saveProducts();
+    const res = await patchProducts({ action: 'delete', id: String(id) });
+    toastSaved(res.updatedAt);
   }
 
   async function savePosts() {
@@ -2116,7 +2314,7 @@
     const isNew = index < 0;
     const p = isNew
       ? {
-          id: String(Date.now()),
+          id: '',
           slug: '',
           name: '',
           cat: '',
@@ -2127,10 +2325,13 @@
           description: '',
           categories: [],
           attributes: [],
+          variant_attribute: '',
           variant_prices: {},
+          variant_images: {},
         }
       : { ...productsData.products[index] };
 
+    editorProductId = isNew ? null : String(p.id);
     const variantState = parseAdminVariantState(p);
 
     editorTitle.textContent = isNew ? 'Produkt i Ri' : 'Ndrysho Produktin';
@@ -2144,7 +2345,7 @@
         ${imageUploadField(p.image || '')}
         <div class="full product-variant-section">
           <h3 class="product-variant-section-title">Variantet, kodet &amp; çmimet</h3>
-          <p class="field-hint">Për produkte pa variante, shkruani kodin te fusha Kodi më sipër. Për produkte me opsione (p.sh. madhësi, model), shkruani emrin e atributit dhe vlerat e ndara me presje. Pastaj plotësoni kodin dhe çmimin për çdo variant.</p>
+          <p class="field-hint">Për produkte pa variante, shkruani kodin te fusha Kodi më sipër. Për produkte me opsione (p.sh. madhësi, model), shkruani emrin e atributit dhe vlerat e ndara me presje. Pastaj plotësoni kodin, çmimin dhe foton për çdo variant.</p>
           ${field('variant_attribute', 'Emri i atributit (p.sh. Modeli/Tipi)', { full: true })}
           ${field('variant_values', 'Vlerat e variantit (të ndara me presje)', { full: true })}
           ${variantPriceFieldsHtml(variantState, p.price ?? 0)}
@@ -2160,6 +2361,10 @@
       variant_attribute: variantState.attributeName || '',
       variant_values: variantState.values || '',
     });
+    const attrInput = editorFields.querySelector('[name="variant_attribute"]');
+    const valuesInput = editorFields.querySelector('[name="variant_values"]');
+    if (attrInput) attrInput.value = variantState.attributeName || '';
+    if (valuesInput) valuesInput.value = variantState.values || '';
     initRichEditors(editorFields, {
       short_description: richContentForEditor(p, 'short_description'),
       description: richContentForEditor(p, 'description'),
@@ -2172,6 +2377,7 @@
   function openPostEditor(index) {
     editorMode = 'post';
     editorIndex = index;
+    editorProductId = null;
     const isNew = index < 0;
     const p = isNew
       ? { id: Date.now(), slug: '', title: '', category: 'B2B Artikuj', date: new Date().toISOString().slice(0, 10), image: '', excerpt: '', content: '' }
@@ -2277,13 +2483,17 @@
       if (editorMode === 'product') {
         if (!data.name) throw new Error('Emri i produktit është i detyrueshëm');
         if (!data.cat) throw new Error('Kategoria është e detyrueshme');
-        if (editorIndex < 0) {
-          data.slug = slugify(data.name);
-          data.id = String(Date.now());
-        } else {
-          const existing = productsData.products[editorIndex];
+        const existing = editorProductId
+          ? productsData.products.find((product) => String(product.id) === String(editorProductId))
+          : editorIndex >= 0
+            ? productsData.products[editorIndex]
+            : null;
+        if (existing) {
           data.slug = existing.slug || slugify(data.name);
           data.id = existing.id;
+        } else {
+          data.slug = slugify(data.name);
+          data.id = newProductId();
         }
         data.currency = 'EUR';
         data.price = Number(data.price) || 0;
@@ -2291,12 +2501,10 @@
         data.categories = data.cat ? [data.cat] : [];
         data.permalink = '/produkt/' + data.slug;
         data.image = editorFields.querySelector('[name="image"]')?.value.trim() || '';
-        data.attributes = buildAttributesFromEditor(
-          editorIndex >= 0 ? productsData.products[editorIndex] : {},
-          data
-        );
+        data.variant_attribute = String(data.variant_attribute || '').trim();
+        data.attributes = buildAttributesFromEditor(existing || {}, data);
         data.variant_prices = readVariantPricesFromEditor();
-        delete data.variant_attribute;
+        data.variant_images = readVariantImagesFromEditor();
         delete data.variant_values;
         delete data.variant_kods;
 
@@ -2311,10 +2519,9 @@
           }
         });
 
-        if (editorIndex < 0) productsData.products.unshift(data);
-        else productsData.products[editorIndex] = { ...productsData.products[editorIndex], ...data };
-
-        await saveProducts();
+        const payload = { ...(existing || {}), ...data };
+        const res = await patchProducts({ action: 'upsert', product: payload });
+        toastSaved(res.updatedAt);
       } else if (editorMode === 'post') {
         if (!data.title) throw new Error('Titulli është i detyrueshëm');
         if (editorIndex < 0) {
@@ -2354,21 +2561,28 @@
   });
 
   deleteItemBtn.addEventListener('click', async () => {
+    const editingOrder = editorMode === 'order' && editorIndex >= 0 ? ordersData[editorIndex] : null;
+    const orderGoneForever = !!(editingOrder && editingOrder.history);
     const confirmMessage =
       editorMode === 'order'
-        ? 'Je i sigurt që do ta fshish këtë porosi?'
+        ? orderGoneForever
+          ? 'Kjo porosi fshihet përgjithmonë dhe nuk kthehet.'
+          : 'Porosia kalon te Historia. Nuk fshihet përgjithmonë.'
         : editorMode === 'submission'
           ? 'Je i sigurt që do ta fshish këtë mesazh?'
           : 'Je i sigurt që do ta fshish?';
     if (!confirm(confirmMessage)) return;
     try {
       if (editorMode === 'order' && editorIndex >= 0) {
-        await deleteOrder(ordersData[editorIndex].id);
+        await deleteOrder(ordersData[editorIndex].id, !!(ordersData[editorIndex] && ordersData[editorIndex].history));
       } else if (editorMode === 'submission' && editorIndex >= 0) {
         await deleteSubmission(submissionsData[editorIndex].id);
-      } else if (editorMode === 'product' && editorIndex >= 0) {
-        productsData.products.splice(editorIndex, 1);
-        await saveProducts();
+      } else if (editorMode === 'product' && (editorProductId || editorIndex >= 0)) {
+        const existing =
+          (editorProductId &&
+            productsData.products.find((product) => String(product.id) === String(editorProductId))) ||
+          productsData.products[editorIndex];
+        if (existing) await deleteProduct(existing.id);
       } else if (editorMode === 'post' && editorIndex >= 0) {
         postsData.splice(editorIndex, 1);
         await savePosts();
@@ -2402,10 +2616,22 @@
 
     const deleteBtn = e.target.closest('[data-delete-order]');
     if (deleteBtn) {
-      if (!confirm('Je i sigurt që do ta fshish këtë porosi?')) return;
-      deleteOrder(deleteBtn.dataset.deleteOrder).catch((err) => showToast(err.message));
+      const order = ordersData.find((entry) => entry.id === deleteBtn.dataset.deleteOrder);
+      const forever = !!(order && order.history);
+      const message = forever
+        ? 'Kjo porosi fshihet përgjithmonë dhe nuk kthehet.'
+        : 'Porosia kalon te Historia. Nuk fshihet përgjithmonë.';
+      if (!confirm(message)) return;
+      deleteOrder(deleteBtn.dataset.deleteOrder, forever).catch((err) => showToast(err.message));
     }
   });
+
+  if (ordersHistoryBtn) {
+    ordersHistoryBtn.addEventListener('click', () => {
+      ordersHistoryView = !ordersHistoryView;
+      renderOrders();
+    });
+  }
 
   orderSearch.addEventListener('input', renderOrders);
   orderStatusFilter.addEventListener('change', renderOrders);
@@ -2529,6 +2755,81 @@
     }
   });
 
+  let productDragId = null;
+  let productDrop = null;
+
+  function clearProductDropMarkers() {
+    productsTable.querySelectorAll('.drop-before, .drop-after').forEach((el) => {
+      el.classList.remove('drop-before', 'drop-after');
+    });
+  }
+
+  productsTable.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('tr[data-product-id]');
+    if (!row || e.target.closest('button, a')) {
+      e.preventDefault();
+      return;
+    }
+    productDragId = row.dataset.productId;
+    row.classList.add('is-dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', productDragId); } catch (_) {}
+  });
+
+  productsTable.addEventListener('dragover', (e) => {
+    if (!productDragId) return;
+    e.preventDefault();
+    const row = e.target.closest('tr[data-product-id]');
+    clearProductDropMarkers();
+    if (!row || row.dataset.productId === productDragId) {
+      productDrop = null;
+      return;
+    }
+    const rect = row.getBoundingClientRect();
+    const after = e.clientY > rect.top + rect.height / 2;
+    row.classList.add(after ? 'drop-after' : 'drop-before');
+    productDrop = { id: row.dataset.productId, after };
+    const scroller = productsTable.closest('.table-wrap');
+    if (scroller) {
+      const bounds = scroller.getBoundingClientRect();
+      if (e.clientY < bounds.top + 48) scroller.scrollTop -= 14;
+      else if (e.clientY > bounds.bottom - 48) scroller.scrollTop += 14;
+    }
+  });
+
+  productsTable.addEventListener('drop', async (e) => {
+    if (!productDragId) return;
+    e.preventDefault();
+    const target = productDrop;
+    const movedId = productDragId;
+    clearProductDropMarkers();
+    if (!target) return;
+
+    const ids = [...productsTable.querySelectorAll('tr[data-product-id]')].map((row) => row.dataset.productId);
+    const from = ids.indexOf(movedId);
+    if (from === -1) return;
+    ids.splice(from, 1);
+    let to = ids.indexOf(target.id);
+    if (to === -1) return;
+    if (target.after) to += 1;
+    ids.splice(to, 0, movedId);
+
+    try {
+      await saveProductOrder(ids);
+      showToast('Renditja e produkteve u ruajt');
+    } catch (err) {
+      showToast(err.message || 'Gabim gjatë ruajtjes së renditjes');
+      renderProducts();
+    }
+  });
+
+  productsTable.addEventListener('dragend', () => {
+    productDragId = null;
+    productDrop = null;
+    clearProductDropMarkers();
+    productsTable.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+  });
+
   postsTable.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-edit-post]');
     if (btn) openPostEditor(Number(btn.dataset.editPost));
@@ -2613,7 +2914,10 @@
         });
       }
     });
-    await saveProducts();
+    await patchProducts({
+      action: 'reorder-categories',
+      orderedSlugs,
+    });
   }
 
   async function renameCategory(oldSlug, newName) {
@@ -2645,36 +2949,12 @@
       return;
     }
 
-    productsData.products.forEach((product) => {
-      const productSlug = slugify(product.cat || '');
-      if (productSlug === oldSlug) {
-        product.cat = name;
-        product.categories = [name];
-      } else if (Array.isArray(product.categories)) {
-        product.categories = product.categories.map((entry) =>
-          slugify(entry || '') === oldSlug ? name : entry
-        );
-      }
-    });
-
-    if (!Array.isArray(productsData.categories)) productsData.categories = [];
-    let found = false;
-    productsData.categories = productsData.categories.map((cat) => {
-      const slug = cat.slug || slugify(cat.name || '');
-      if (slug !== oldSlug) return cat;
-      found = true;
-      return { ...cat, name, slug: newSlug };
-    });
-    if (!found && oldCat.count === 0) {
-      productsData.categories.push({ name, slug: newSlug, count: 0 });
-    }
-
     if (selectedProductCategorySlug === oldSlug) {
       selectedProductCategorySlug = newSlug;
     }
 
     try {
-      await saveProducts();
+      await patchProducts({ action: 'rename-category', oldSlug, name });
       renderCategoriesList();
       renderProducts();
       showToast(`Kategoria u riemërua në “${name}”`);
@@ -2691,10 +2971,8 @@
       showToast('Kjo kategori ekziston tashmë');
       return;
     }
-    if (!Array.isArray(productsData.categories)) productsData.categories = [];
-    productsData.categories.push({ name, slug, count: 0 });
     try {
-      await saveProducts();
+      await patchProducts({ action: 'add-category', name });
       newCategoryInput.value = '';
       renderCategoriesList();
       showToast(`Kategoria “${name}” u shtua`);
@@ -2743,11 +3021,8 @@
     const cat = getProductCategoryOptions().find((c) => c.slug === slug);
     if (!cat) return;
     if (!window.confirm(`Të fshihet kategoria “${decodeHtml(cat.name)}”?`)) return;
-    productsData.categories = (productsData.categories || []).filter(
-      (c) => (c.slug || slugify(c.name || '')) !== slug
-    );
     try {
-      await saveProducts();
+      await patchProducts({ action: 'delete-category', slug });
       renderCategoriesList();
       showToast('Kategoria u fshi');
     } catch (err) {
@@ -2851,10 +3126,138 @@
   });
   document.getElementById('add-post-btn').addEventListener('click', () => openPostEditor(-1));
   productSearch.addEventListener('input', renderProducts);
-  productCategoryFilter.addEventListener('change', () => {
-    selectedProductCategorySlug = productCategoryFilter.value || '';
-    renderProducts();
+
+  const catPickerTrigger = document.getElementById('cat-picker-trigger');
+  const catPickerMenu = document.getElementById('cat-picker-menu');
+  const catPickerList = document.getElementById('cat-picker-list');
+  let catPickerOpen = false;
+  let pickerDragSlug = null;
+  let pickerDrop = null;
+  let suppressPickerClick = false;
+
+  function openCatPicker() {
+    if (!catPickerMenu || !productCategoryPicker) return;
+    catPickerOpen = true;
+    catPickerMenu.hidden = false;
+    productCategoryPicker.classList.add('is-open');
+    if (catPickerTrigger) catPickerTrigger.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeCatPicker() {
+    if (!catPickerMenu || !productCategoryPicker) return;
+    catPickerOpen = false;
+    catPickerMenu.hidden = true;
+    productCategoryPicker.classList.remove('is-open');
+    if (catPickerTrigger) catPickerTrigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function clearPickerDropMarkers() {
+    if (!catPickerList) return;
+    catPickerList.querySelectorAll('.drop-before, .drop-after').forEach((el) => {
+      el.classList.remove('drop-before', 'drop-after');
+    });
+  }
+
+  if (catPickerTrigger) {
+    catPickerTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (catPickerOpen) closeCatPicker();
+      else openCatPicker();
+    });
+  }
+
+  if (productCategoryPicker) {
+    productCategoryPicker.addEventListener('click', (e) => {
+      const option = e.target.closest('[data-category-slug]');
+      if (!option || e.target.closest('.cat-picker-handle')) return;
+      if (suppressPickerClick) return;
+      selectedProductCategorySlug = option.dataset.categorySlug || '';
+      closeCatPicker();
+      renderProducts();
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!catPickerOpen || !productCategoryPicker) return;
+    if (productCategoryPicker.contains(e.target)) return;
+    closeCatPicker();
   });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && catPickerOpen) closeCatPicker();
+  });
+
+  if (catPickerList) {
+    catPickerList.addEventListener('dragstart', (e) => {
+      const row = e.target.closest('li[data-category-slug]');
+      if (!row) {
+        e.preventDefault();
+        return;
+      }
+      pickerDragSlug = row.dataset.categorySlug;
+      row.classList.add('is-dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', pickerDragSlug); } catch (_) {}
+    });
+
+    catPickerList.addEventListener('dragover', (e) => {
+      if (!pickerDragSlug) return;
+      e.preventDefault();
+      const row = e.target.closest('li[data-category-slug]');
+      clearPickerDropMarkers();
+      if (!row || row.dataset.categorySlug === pickerDragSlug) {
+        pickerDrop = null;
+        return;
+      }
+      const rect = row.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      row.classList.add(after ? 'drop-after' : 'drop-before');
+      pickerDrop = { slug: row.dataset.categorySlug, after };
+      const scroller = catPickerMenu;
+      if (scroller) {
+        const bounds = scroller.getBoundingClientRect();
+        if (e.clientY < bounds.top + 36) scroller.scrollTop -= 12;
+        else if (e.clientY > bounds.bottom - 36) scroller.scrollTop += 12;
+      }
+    });
+
+    catPickerList.addEventListener('drop', async (e) => {
+      if (!pickerDragSlug) return;
+      e.preventDefault();
+      const target = pickerDrop;
+      const movedSlug = pickerDragSlug;
+      clearPickerDropMarkers();
+      if (!target) return;
+
+      const slugs = getProductCategoryOptions().map((cat) => cat.slug);
+      const from = slugs.indexOf(movedSlug);
+      if (from === -1) return;
+      slugs.splice(from, 1);
+      let to = slugs.indexOf(target.slug);
+      if (to === -1) return;
+      if (target.after) to += 1;
+      slugs.splice(to, 0, movedSlug);
+
+      try {
+        await saveCategoryOrder(slugs);
+        renderCategoriesList();
+        showToast('Renditja e kategorive u ruajt');
+      } catch (err) {
+        showToast(err.message || 'Gabim gjatë ruajtjes së renditjes');
+      }
+    });
+
+    catPickerList.addEventListener('dragend', () => {
+      suppressPickerClick = true;
+      window.setTimeout(() => {
+        suppressPickerClick = false;
+      }, 0);
+      pickerDragSlug = null;
+      pickerDrop = null;
+      clearPickerDropMarkers();
+      catPickerList.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+    });
+  }
   postSearch.addEventListener('input', renderPosts);
 
   document.querySelectorAll('.sidebar-link').forEach((tab) => {

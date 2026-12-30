@@ -14,6 +14,7 @@ import {
   isAuthed,
   deleteSession,
   getKv,
+  withKvLock,
 } from '../lib/eltex-store.js';
 import { sendOrderEmail, sendContactEmail } from '../lib/eltex-email.js';
 import { storeUploadedImage } from '../lib/eltex-media.js';
@@ -29,11 +30,52 @@ import {
   publicUser,
 } from '../lib/eltex-users.js';
 
-function json(data, status = 200) {
+function json(data, status = 200, extraHeaders) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(extraHeaders || {}),
+    },
   });
+}
+
+// Public ranking only. Customer fields stay on the admin orders API.
+function popularProductsFromOrders(orders, limit = 12) {
+  const totals = new Map();
+  (Array.isArray(orders) ? orders : []).forEach((order) => {
+    if (!order || order.status === 'cancelled') return;
+    const seen = new Set();
+    (order.items || []).forEach((item) => {
+      if (!item) return;
+      const id = String(item.id || '').trim();
+      const slug = String(item.slug || '').trim();
+      const key = id || slug;
+      if (!key) return;
+      const qty = Math.max(0, Number(item.qty) || 0);
+      if (!qty) return;
+      let row = totals.get(key);
+      if (!row) {
+        row = { id, slug, qty: 0, orders: 0 };
+        totals.set(key, row);
+      } else {
+        if (!row.id && id) row.id = id;
+        if (!row.slug && slug) row.slug = slug;
+      }
+      row.qty += qty;
+      if (!seen.has(key)) {
+        seen.add(key);
+        row.orders += 1;
+      }
+    });
+  });
+
+  return Array.from(totals.values())
+    .sort(
+      (a, b) =>
+        b.qty - a.qty || b.orders - a.orders || String(a.id).localeCompare(String(b.id))
+    )
+    .slice(0, limit);
 }
 
 function slugify(text) {
@@ -54,6 +96,25 @@ function sanitizeText(value, maxLen) {
 
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+const ORDER_HISTORY_MS = 30 * 24 * 60 * 60 * 1000;
+
+function archiveStaleOrders(orders) {
+  if (!Array.isArray(orders)) return false;
+  const now = Date.now();
+  let changed = false;
+  orders.forEach((order) => {
+    if (!order || order.history) return;
+    const created = Date.parse(order.createdAt || '');
+    if (!Number.isFinite(created)) return;
+    if (now - created < ORDER_HISTORY_MS) return;
+    order.history = true;
+    order.historyAt = new Date().toISOString();
+    order.historyReason = 'age';
+    changed = true;
+  });
+  return changed;
 }
 
 function getAdminPassword(env) {
@@ -94,27 +155,190 @@ function assignProductSlugs(products) {
   }
 }
 
+function mergeCategories(products, previous) {
+  const derived = rebuildCategories(products);
+  const seen = new Set(derived.map((cat) => cat.slug));
+  const prior = Array.isArray(previous) ? previous : [];
+  // Empty categories exist only in the saved list. Keep them, or a save wipes them.
+  const custom = prior.filter((cat) => {
+    if (!cat || !cat.name) return false;
+    const slug = cat.slug || slugify(cat.name);
+    if (seen.has(slug)) return false;
+    seen.add(slug);
+    return true;
+  }).map((cat) => ({
+    name: cat.name,
+    slug: cat.slug || slugify(cat.name),
+    count: 0,
+    ...(typeof cat.order === 'number' ? { order: cat.order } : {}),
+  }));
+
+  const orderMap = new Map();
+  prior.forEach((cat) => {
+    if (!cat || typeof cat.order !== 'number') return;
+    const slug = cat.slug || slugify(cat.name || '');
+    if (slug) orderMap.set(slug, cat.order);
+  });
+
+  const merged = [...derived, ...custom].map((cat) => {
+    const slug = cat.slug || slugify(cat.name || '');
+    if (!orderMap.has(slug)) return { ...cat, slug };
+    return { ...cat, slug, order: orderMap.get(slug) };
+  });
+
+  merged.sort((a, b) => {
+    const aHas = typeof a.order === 'number';
+    const bHas = typeof b.order === 'number';
+    if (aHas && bHas && a.order !== b.order) return a.order - b.order;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    return (b.count || 0) - (a.count || 0) || String(a.name).localeCompare(String(b.name), 'sq');
+  });
+  return merged;
+}
+
 function prepareProductCatalog(body) {
   if (!Array.isArray(body.products)) {
     throw new Error('products array required');
   }
   assignProductSlugs(body.products);
-  const derived = rebuildCategories(body.products);
-  const seen = new Set(derived.map((c) => c.slug));
-  // Keep manually added categories that have no products yet (count 0),
-  // otherwise they would be wiped on every save.
-  const custom = (Array.isArray(body.categories) ? body.categories : []).filter((cat) => {
-    if (!cat || !cat.name) return false;
-    const slug = cat.slug || slugify(cat.name);
-    if (seen.has(slug)) return false;
-    seen.add(slug);
-    cat.slug = slug;
-    cat.count = 0;
-    return true;
-  });
-  body.categories = [...derived, ...custom];
+  body.categories = mergeCategories(body.products, body.categories);
   body.updatedAt = new Date().toISOString();
   return body;
+}
+
+function productCategorySlug(product) {
+  return slugify(product.cat || (product.categories && product.categories[0]) || '');
+}
+
+function newProductId() {
+  return 'p_' + Date.now().toString(36) + randomToken(3);
+}
+
+function ensureProductSlug(products, product) {
+  const preferred = String(product.slug || slugify(product.name)).trim();
+  if (!preferred) throw new Error('Çdo produkt duhet të ketë slug');
+  const used = new Set(
+    products
+      .filter((item) => item && String(item.id) !== String(product.id))
+      .map((item) => item.slug)
+      .filter(Boolean)
+  );
+  let slug = preferred;
+  let suffix = 2;
+  while (used.has(slug)) {
+    slug = preferred + '-' + suffix;
+    suffix += 1;
+  }
+  product.slug = slug;
+  product.price = Number(product.price) || 0;
+  return product;
+}
+
+function applyProductMutation(catalog, patch) {
+  const next = {
+    products: Array.isArray(catalog.products) ? catalog.products.slice() : [],
+    categories: Array.isArray(catalog.categories) ? catalog.categories.map((cat) => ({ ...cat })) : [],
+    updatedAt: catalog.updatedAt,
+  };
+  const action = patch && patch.action;
+
+  if (action === 'upsert') {
+    const incoming = { ...(patch.product || {}) };
+    if (!incoming.name || !String(incoming.name).trim()) {
+      throw new Error('Emri i produktit është i detyrueshëm');
+    }
+    if (!incoming.id) incoming.id = newProductId();
+    incoming.id = String(incoming.id);
+    const idx = next.products.findIndex((item) => String(item.id) === incoming.id);
+    if (idx === -1) {
+      ensureProductSlug(next.products, incoming);
+      next.products.unshift(incoming);
+    } else {
+      const merged = { ...next.products[idx], ...incoming, id: next.products[idx].id };
+      ensureProductSlug(next.products, merged);
+      next.products[idx] = merged;
+    }
+  } else if (action === 'delete') {
+    const id = String(patch.id || '');
+    if (!id) throw new Error('ID e produktit mungon');
+    next.products = next.products.filter((item) => String(item.id) !== id);
+  } else if (action === 'reorder') {
+    const slug = String(patch.categorySlug || '');
+    const orderedIds = Array.isArray(patch.orderedIds) ? patch.orderedIds.map(String) : [];
+    const inCategory = next.products.filter((item) => productCategorySlug(item) === slug);
+    const byId = new Map(inCategory.map((item) => [String(item.id), item]));
+    const ordered = [];
+    orderedIds.forEach((id) => {
+      const item = byId.get(id);
+      if (item && !ordered.includes(item)) ordered.push(item);
+    });
+    inCategory.forEach((item) => {
+      if (!ordered.includes(item)) ordered.push(item);
+    });
+    ordered.forEach((item, index) => {
+      item.order = index;
+    });
+  } else if (action === 'categories') {
+    if (Array.isArray(patch.categories)) next.categories = patch.categories;
+  } else if (action === 'reorder-categories') {
+    const slugs = Array.isArray(patch.orderedSlugs) ? patch.orderedSlugs.map(String) : [];
+    slugs.forEach((slug, index) => {
+      const cat = next.categories.find((entry) => (entry.slug || slugify(entry.name || '')) === slug);
+      if (cat) cat.order = index;
+    });
+  } else if (action === 'add-category') {
+    const name = String(patch.name || '').trim();
+    const slug = slugify(name);
+    if (!name || !slug) throw new Error('Emri i kategorisë është i detyrueshëm');
+    const existing = mergeCategories(next.products, next.categories);
+    if (existing.some((cat) => cat.slug === slug)) {
+      throw new Error('Kjo kategori ekziston tashmë');
+    }
+    next.categories.push({ name, slug, count: 0 });
+  } else if (action === 'delete-category') {
+    const slug = String(patch.slug || '');
+    next.categories = next.categories.filter((cat) => (cat.slug || slugify(cat.name || '')) !== slug);
+  } else if (action === 'rename-category') {
+    const oldSlug = String(patch.oldSlug || '');
+    const name = String(patch.name || '').trim();
+    if (!name) throw new Error('Emri i kategorisë është i detyrueshëm');
+    const newSlug = slugify(name);
+    if (!newSlug) throw new Error('Emri i kategorisë është i pavlefshëm');
+    next.products.forEach((product) => {
+      if (slugify(product.cat || '') === oldSlug) {
+        product.cat = name;
+        product.categories = [name];
+      } else if (Array.isArray(product.categories)) {
+        product.categories = product.categories.map((entry) =>
+          slugify(entry || '') === oldSlug ? name : entry
+        );
+      }
+    });
+    let found = false;
+    next.categories = next.categories.map((cat) => {
+      const slug = cat.slug || slugify(cat.name || '');
+      if (slug !== oldSlug) return cat;
+      found = true;
+      return { ...cat, name, slug: newSlug };
+    });
+    if (!found) next.categories.push({ name, slug: newSlug, count: 0 });
+  } else {
+    throw new Error('Veprim i panjohur');
+  }
+
+  next.categories = mergeCategories(next.products, next.categories);
+  next.updatedAt = new Date().toISOString();
+  return next;
+}
+
+function catalogResponse(catalog) {
+  return {
+    ok: true,
+    count: (catalog.products || []).length,
+    updatedAt: catalog.updatedAt,
+    products: catalog.products,
+    categories: catalog.categories,
+  };
 }
 
 function findCatalogProduct(catalog, line) {
@@ -440,6 +664,15 @@ export async function handleApiRequest(context) {
     }
   }
 
+  if (pathname === '/api/popular' && method === 'GET') {
+    const orders = await readOrders(env, request);
+    return json(
+      { products: popularProductsFromOrders(orders) },
+      200,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+
   if (!(await isAuthed(env, request))) {
     return json({ error: 'Nuk jeni i kyçur' }, 401);
   }
@@ -472,7 +705,9 @@ export async function handleApiRequest(context) {
   }
 
   if (pathname === '/api/orders' && method === 'GET') {
-    return json(await readOrders(env, request));
+    const orders = await readOrders(env, request);
+    if (archiveStaleOrders(orders)) await writeOrders(env, orders);
+    return json(orders);
   }
 
   if (pathname === '/api/submissions' && method === 'GET') {
@@ -557,6 +792,12 @@ export async function handleApiRequest(context) {
       order.total = Math.round(total * 100) / 100;
       changed = true;
     }
+    if (body.history === true && !order.history) {
+      order.history = true;
+      order.historyAt = new Date().toISOString();
+      order.historyReason = 'removed';
+      changed = true;
+    }
     if (changed) order.updatedAt = new Date().toISOString();
     await writeOrders(env, orders);
     return json({ ok: true, order });
@@ -573,16 +814,34 @@ export async function handleApiRequest(context) {
 
   if (pathname === '/api/products') {
     if (method === 'GET') return json(await readProducts(env, request));
-    if (method === 'PUT') {
-      if (!getKv(env)) {
-        return json({ error: 'Magazina e të dhënave nuk është e disponueshme. Ndryshimet nuk mund të ruhen.' }, 503);
-      }
+    if (!getKv(env)) {
+      return json({ error: 'Magazina e të dhënave nuk është e disponueshme. Ndryshimet nuk mund të ruhen.' }, 503);
+    }
+    if (method === 'PATCH') {
       try {
-        const catalog = prepareProductCatalog(body);
-        await writeProducts(env, catalog);
-        return json({ ok: true, count: catalog.products.length, updatedAt: catalog.updatedAt });
+        const catalog = await withKvLock(env, 'lock:products', async () => {
+          const current = await readProducts(env, request);
+          const next = applyProductMutation(current, body || {});
+          await writeProducts(env, next);
+          return next;
+        });
+        return json(catalogResponse(catalog));
       } catch (e) {
-        return json({ error: e.message || 'Ruajtja e produkteve dështoi' }, 400);
+        const status = String(e.message || '').includes('Dikush tjetër') ? 409 : 400;
+        return json({ error: e.message || 'Ruajtja e produkteve dështoi' }, status);
+      }
+    }
+    if (method === 'PUT') {
+      try {
+        const catalog = await withKvLock(env, 'lock:products', async () => {
+          const prepared = prepareProductCatalog(body);
+          await writeProducts(env, prepared);
+          return prepared;
+        });
+        return json(catalogResponse(catalog));
+      } catch (e) {
+        const status = String(e.message || '').includes('Dikush tjetër') ? 409 : 400;
+        return json({ error: e.message || 'Ruajtja e produkteve dështoi' }, status);
       }
     }
   }

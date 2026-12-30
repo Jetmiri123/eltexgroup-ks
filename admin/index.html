@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.snow.css" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/admin.css">
+  <link rel="stylesheet" href="/admin/admin.css?v=20261102c">
 </head>
 <body>
   <div id="login-screen" class="login-screen">
@@ -80,9 +80,19 @@
         <section id="panel-products" class="panel">
           <div class="panel-toolbar">
             <input type="search" id="product-search" placeholder="Kërko produkt, kategori, kod..." class="search">
-            <select id="product-category-filter" class="search order-filter" aria-label="Filtro sipas kategorisë">
-              <option value="">Të gjitha kategoritë</option>
-            </select>
+            <div class="cat-picker" id="product-category-filter">
+              <button type="button" class="cat-picker-trigger" id="cat-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="cat-picker-menu">
+                <span id="cat-picker-label">Të gjitha kategoritë</span>
+                <span class="cat-picker-caret" aria-hidden="true"></span>
+              </button>
+              <div class="cat-picker-menu" id="cat-picker-menu" hidden>
+                <button type="button" class="cat-picker-option cat-picker-all" data-category-slug="">
+                  <span class="cat-picker-name">Të gjitha kategoritë</span>
+                </button>
+                <p class="cat-picker-hint">Tërhiqni një kategori për ta vendosur ku të doni. Klikoni për të filtruar.</p>
+                <ul id="cat-picker-list" class="cat-picker-list" role="listbox" aria-label="Kategoritë"></ul>
+              </div>
+            </div>
             <button type="button" id="manage-categories-btn" class="btn ghost">Kategoritë</button>
             <button type="button" id="add-product-btn" class="btn primary">+ Produkt i Ri</button>
           </div>
@@ -91,6 +101,7 @@
             <table class="data-table">
               <thead>
                 <tr>
+                  <th class="drag-col" aria-hidden="true"></th>
                   <th></th>
                   <th>Emri</th>
                   <th>Kategoria</th>
@@ -140,7 +151,9 @@
               <option value="paid">E paguar</option>
               <option value="balance">Mbetje</option>
             </select>
+            <button type="button" id="orders-history-btn" class="btn ghost">Histori</button>
           </div>
+          <p id="orders-history-note" class="filter-meta" hidden></p>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -276,6 +289,6 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.min.js"></script>
-  <script src="/admin/admin.js"></script>
+  <script src="/admin/admin.js?v=20261220a"></script>
 </body>
 </html>

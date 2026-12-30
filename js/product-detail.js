@@ -45,6 +45,7 @@
   let selectedVariant = null;
   let galleryImages = [];
   let galleryIndex = 0;
+  let showingVariantImage = false;
   let allProducts = [];
 
   const COLOR_MAP = [
@@ -220,10 +221,31 @@
     priceEl.innerHTML = amount + '<span class="price-unit"> / copë</span>';
   }
 
+  function applyVariantImage() {
+    if (!mainImage || !currentProduct) return;
+    const src = selectedVariant && selectedVariant.image;
+    if (src) {
+      showingVariantImage = true;
+      mainImage.src = src;
+      if (gallery) {
+        gallery.hidden = true;
+        gallery.innerHTML = '';
+      }
+      if (galleryPrev) galleryPrev.hidden = true;
+      if (galleryNext) galleryNext.hidden = true;
+      return;
+    }
+    if (!showingVariantImage) return;
+    showingVariantImage = false;
+    renderGallery(currentProduct);
+    if (galleryImages[0]) mainImage.src = galleryImages[0];
+  }
+
   function onVariantSelected() {
     updateVariantSpecRow();
     updatePriceDisplay();
     updateAddButton();
+    applyVariantImage();
   }
 
   function selectVariant(variant, attributeName) {
@@ -277,12 +299,20 @@
           const color = asColors ? variantColor(variant.label) : '';
           const kodText = variant.kod || variant.label;
           const nameText = variant.kod ? variant.label : '';
+          const priceHtml = canViewPrices()
+            ? '<span class="variant-option-price">' + escapeHtml(formatPrice(variant.price)) + '</span>'
+            : '';
+          const photoHtml = variant.image
+            ? '<img class="variant-option-photo" src="' + escapeHtml(variant.image) + '" alt="">'
+            : '';
           return (
             '<button type="button" class="product-variant-option' +
             (asColors ? ' product-variant-option--swatch' : '') +
+            (variant.image ? ' has-variant-photo' : '') +
             '" data-variant-value="' +
             escapeHtml(variant.value) +
             '" role="option" aria-selected="false">' +
+            photoHtml +
             (color
               ? '<span class="product-swatch-dot" style="background:' +
                 color +
@@ -295,6 +325,7 @@
             (nameText
               ? '<span class="variant-option-label">(' + escapeHtml(nameText) + ')</span>'
               : '') +
+            priceHtml +
             '</span></button>'
           );
         })

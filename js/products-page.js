@@ -6,6 +6,7 @@
 
   let products = [];
   let categories = ['Të Gjitha'];
+  let catalogCategoryOrder = [];
   let activeCategory = 'Të Gjitha';
   let searchQuery = '';
   let categorySearchQuery = '';
@@ -58,6 +59,17 @@
     return FEATURED_CATEGORY_ORDER.findIndex((item) => normalizeCategoryKey(item) === key);
   }
 
+  function categoryRank(name) {
+    const key = normalizeCategoryKey(name);
+    if (catalogCategoryOrder.length) {
+      const index = catalogCategoryOrder.findIndex((item) => normalizeCategoryKey(item) === key);
+      if (index !== -1) return index;
+      return 10000;
+    }
+    const featured = featuredCategoryRank(name);
+    return featured === -1 ? 10000 : featured;
+  }
+
   function buildCategories(list) {
     const counts = {};
     list.forEach((product) => {
@@ -67,11 +79,9 @@
       'Të Gjitha',
       ...Object.entries(counts)
         .sort((a, b) => {
-          const aRank = featuredCategoryRank(a[0]);
-          const bRank = featuredCategoryRank(b[0]);
-          const aFeatured = aRank === -1 ? Number.POSITIVE_INFINITY : aRank;
-          const bFeatured = bRank === -1 ? Number.POSITIVE_INFINITY : bRank;
-          if (aFeatured !== bFeatured) return aFeatured - bFeatured;
+          const aRank = categoryRank(a[0]);
+          const bRank = categoryRank(b[0]);
+          if (aRank !== bRank) return aRank - bRank;
           return b[1] - a[1] || a[0].localeCompare(b[0], 'sq');
         })
         .map(([name]) => name),
@@ -294,16 +304,19 @@
       grid.innerHTML = [...groups.entries()]
         .filter(([, items]) => items.length)
         .map(
-          ([cat, items]) => `
+          ([cat, items]) => {
+            const ordered = utils.sortCatalogProducts(items);
+            return `
         <section class="products-category-group">
           <div class="products-category-head">
             <h2 class="products-category-title">${escapeHtml(cat)}</h2>
-            <button type="button" class="products-category-view" data-category="${escapeHtml(cat)}">Shiko të gjitha (${items.length})</button>
+            <button type="button" class="products-category-view" data-category="${escapeHtml(cat)}">Shiko të gjitha (${ordered.length})</button>
           </div>
           <div class="products-grid products-grid--section">
-            ${items.map(renderProductCard).join('')}
+            ${ordered.map(renderProductCard).join('')}
           </div>
-        </section>`
+        </section>`;
+          }
         )
         .join('');
       return;
@@ -385,8 +398,14 @@
   });
 
   utils
-    .loadProducts()
-    .then(init)
+    .loadCatalog()
+    .then((catalog) => {
+      catalogCategoryOrder = (catalog.categories || [])
+        .filter((cat) => cat && cat.name && typeof cat.order === 'number')
+        .sort((a, b) => a.order - b.order)
+        .map((cat) => cat.name);
+      init(catalog.products);
+    })
     .catch(() => init(fallbackProducts.map(utils.normalizeProduct)));
 
   document.addEventListener('eltex-auth-ready', () => {

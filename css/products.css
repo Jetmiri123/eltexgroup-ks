@@ -477,10 +477,21 @@ body.products-filter-open {
 }
 
 .variant-option-price {
+  margin-top: 0.12rem;
   font-size: 0.8rem;
   font-weight: 700;
   color: var(--orange);
   line-height: 1.2;
+}
+
+.variant-option-photo {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid #ece8e4;
+  background: #fff;
+  flex-shrink: 0;
 }
 
 .products-grid {
@@ -727,9 +738,12 @@ body.products-filter-open {
   outline: none;
 }
 
-/* Single product page — spacing handled globally in eltex-custom.css */
-.product-detail-section {
+/* Nav is sticky and already takes its own height. The global first-section
+   rule also adds nav-offset (120px) plus section pad (110px), which leaves
+   a big empty band above the photo. Keep a short gap under the nav only. */
+body > section.main_section.product-detail-section {
   margin: 0 !important;
+  padding-top: 1.35rem !important;
 }
 
 .product-breadcrumb {
@@ -988,6 +1002,45 @@ body.products-filter-open {
 
 .product-variant-option.is-selected .variant-option-kod {
   color: var(--orange);
+}
+
+@media (min-width: 992px) {
+  .product-variant-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 0.75rem;
+  }
+
+  .product-variant-option {
+    align-items: center;
+    width: 100%;
+    padding: 0.4rem 0.55rem;
+    border: 1px solid #ece8e4;
+    border-radius: 8px;
+    background: #fff;
+    box-sizing: border-box;
+  }
+
+  .product-variant-option:hover,
+  .product-variant-option.is-selected {
+    border-color: var(--orange);
+  }
+
+  .product-swatch-text {
+    flex: 1;
+    min-width: 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.45rem;
+    width: auto;
+  }
+
+  .product-variant-option .variant-option-price {
+    margin-top: 0;
+    margin-left: auto;
+    font-size: 0.92rem;
+  }
 }
 
 .product-variant-kod {
@@ -1351,12 +1404,6 @@ body.products-filter-open {
   }
 }
 
-@media (max-width: 479px) {
-  .product-related-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 .products-empty {
   color: #636363;
   margin-bottom: 1.5rem;
@@ -1691,12 +1738,19 @@ body.products-filter-open {
     max-width: none;
   }
 
-  .products-grid {
-    grid-template-columns: repeat(2, 1fr);
+  .products-grid,
+  .products-grid.products-grid--section {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .products-filter-trigger {
-    max-width: 11rem;
+    max-width: none;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .products-category-head {
+    align-items: flex-start;
   }
 
   .products-filter-panel {
@@ -1715,9 +1769,17 @@ body.products-filter-open {
   }
 }
 
+@media (max-width: 767px) {
+  .home-products-grid .product-card-image-link {
+    height: 140px;
+    padding: 0.7rem;
+  }
+}
+
 @media (max-width: 479px) {
-  .products-grid {
-    grid-template-columns: 1fr;
+  .products-grid,
+  .products-grid.products-grid--section {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

@@ -70,6 +70,42 @@ export async function writeJson(env, key, data) {
   await kv.put(key, JSON.stringify(data, null, 2));
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Best-effort exclusive lock so two admin machines don't clobber the catalog.
+export async function withKvLock(env, lockKey, fn) {
+  const kv = getKv(env);
+  if (!kv) return fn();
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const now = Date.now();
+    const currentLock = Number(await kv.get(lockKey)) || 0;
+    if (currentLock > now) {
+      await sleep(80 + Math.random() * 140);
+      continue;
+    }
+    const token = String(now + 12000);
+    await kv.put(lockKey, token, { expirationTtl: 20 });
+    if (String(await kv.get(lockKey)) !== token) {
+      await sleep(80 + Math.random() * 140);
+      continue;
+    }
+    try {
+      return await fn();
+    } finally {
+      try {
+        await kv.delete(lockKey);
+      } catch {
+        // lock expires on its own
+      }
+    }
+  }
+
+  throw new Error('Dikush tjetër po ruan produktet. Provoni përsëri.');
+}
+
 async function readKvRaw(env, key) {
   const kv = getKv(env);
   if (!kv) return null;
