@@ -75,6 +75,9 @@ function sleep(ms) {
 }
 
 // Best-effort exclusive lock so two admin machines don't clobber the catalog.
+// Cloudflare KV rejects expiration TTL below 60 seconds.
+const LOCK_TTL_SEC = 60;
+
 export async function withKvLock(env, lockKey, fn) {
   const kv = getKv(env);
   if (!kv) return fn();
@@ -86,8 +89,8 @@ export async function withKvLock(env, lockKey, fn) {
       await sleep(80 + Math.random() * 140);
       continue;
     }
-    const token = String(now + 12000);
-    await kv.put(lockKey, token, { expirationTtl: 20 });
+    const token = String(now + LOCK_TTL_SEC * 1000);
+    await kv.put(lockKey, token, { expirationTtl: LOCK_TTL_SEC });
     if (String(await kv.get(lockKey)) !== token) {
       await sleep(80 + Math.random() * 140);
       continue;
